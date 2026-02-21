@@ -1,0 +1,103 @@
+/*•︶°︶•︶°︶• Comunidad de Wire y Sensores •︶°︶•︶°︶• */
+#include <Arduino.h>
+#include <Wire.h>
+#include <LiquidCrystal.h>
+
+/*•︶°︶•︶°︶• Configuración de Hardware •︶°︶•︶°︶• */
+#define MLX90614_ADDR 0x5A 
+
+// Pines LCD (Basados en tu última configuración)
+#define rs 2
+#define en 4
+#define d4 18
+#define d5 19
+#define d6 22 
+#define d7 23 
+
+// Pines I2C para el sensor de temperatura (Sparkie)
+#define SDA_PIN 25
+#define SCL_PIN 26
+
+// Pin Sensor de Pulso
+#define pulsePin 33
+
+LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+
+/*•︶°︶•︶°︶• Variables •︶°︶•︶°︶• */
+unsigned long lastUpdate = 0;
+
+/*•︶°︶•︶°︶• Función para leer Temperatura •︶°︶•︶°︶• */
+float readMLXTemp() {
+  uint16_t dataLow = 0;
+  uint16_t dataHigh = 0;
+
+  Wire.beginTransmission(MLX90614_ADDR);
+  Wire.write(0x07); 
+  if (Wire.endTransmission(false) != 0) return -100.0; 
+
+  Wire.requestFrom(MLX90614_ADDR, 3); 
+  if (Wire.available() == 3) {
+    dataLow = Wire.read();
+    dataHigh = Wire.read();
+    Wire.read(); // Ignorar byte PEC
+    
+    float tempRaw = (float)((dataHigh << 8) | dataLow);
+    return (tempRaw * 0.02) - 273.15;
+  }
+  return -100.0;
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  // Inicializar I2C en tus pines de la PCB
+  Wire.begin(SDA_PIN, SCL_PIN); 
+  
+  // Inicializar LCD
+  lcd.begin(16, 2);
+  lcd.clear();
+  lcd.print("Iniciando...");
+  delay(1500);
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+  
+  // Actualizamos cada 500ms para que sea legible
+  if (currentTime - lastUpdate > 500) {
+    float tObjeto = readMLXTemp();
+    int pulso = analogRead(pulsePin);
+
+    // --- IMPRESIÓN EN MONITOR SERIE (PC) ---
+    Serial.print("Temperatura: ");
+    Serial.print(tObjeto);
+    Serial.print(" C | Pulso: ");
+    Serial.println(pulso);
+
+    // --- IMPRESIÓN EN LCD ---
+    lcd.clear(); // Limpiamos para que no queden caracteres "fantasma"
+    
+    // Fila 0: Temperatura
+    lcd.setCursor(0, 0);
+    lcd.print("Temp: ");
+    if (tObjeto > -90) { 
+      lcd.print(tObjeto, 1);
+      lcd.print(" C");
+    } else {
+      lcd.print("Error IR");
+    }
+
+    // Fila 1: Pulso cardíaco
+    lcd.setCursor(0, 1);
+    lcd.print("Pulso: ");
+    lcd.print(pulso);
+    
+    // Si el valor del pulso es alto, podemos poner un indicador visual
+    if(pulso > 2500) { // Umbral de ejemplo
+      lcd.setCursor(15, 1);
+      lcd.print("*"); // Indica que detecta algo
+    }
+
+    lastUpdate = currentTime;
+  }
+}
