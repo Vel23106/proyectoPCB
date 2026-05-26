@@ -1,103 +1,226 @@
 /*•︶°︶•︶°︶• Comunidad de Wire y Sensores •︶°︶•︶°︶• */
-#include <Arduino.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SH110X.h>
+#include <Adafruit_MLX90614.h>
+#include "MAX30105.h"
+#include "heartRate.h" // Librería de SparkFun para calcular latidos
+#include <Adafruit_NeoPixel.h>#include <Arduino.h>
 #include <Wire.h>
 #include <LiquidCrystal.h>
 
 /*•︶°︶•︶°︶• Configuración de Hardware •︶°︶•︶°︶• */
-#define MLX90614_ADDR 0x5A 
+const int botonTemp = 12;
+const int botonOxi = 14;
+const int pinNeoPixel = 13;
 
-// Pines LCD (Basados en tu última configuración)
-#define rs 2
-#define en 4
-#define d4 18
-#define d5 19
-#define d6 22 
-#define d7 23 
+Adafruit_SH1106G display = Adafruit_SH1106G(128, 64, &Wire, -1);
+Adafruit_MLX90614 mlx = Adafruit_MLX90614();
+MAX30105 sensorPulso;
+Adafruit_NeoPixel pixel(1, pinNeoPixel, NEO_GRB + NEO_KHZ800);
 
-// Pines I2C para el sensor de temperatura (Sparkie)
-#define SDA_PIN 25
-#define SCL_PIN 26
-
-// Pin Sensor de Pulso
-#define pulsePin 33
-
-LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+bool max30102Conectado = false;
 
 /*•︶°︶•︶°︶• Variables •︶°︶•︶°︶• */
 unsigned long lastUpdate = 0;
 
-/*•︶°︶•︶°︶• Función para leer Temperatura •︶°︶•︶°︶• */
-float readMLXTemp() {
-  uint16_t dataLow = 0;
-  uint16_t dataHigh = 0;
-
-  Wire.beginTransmission(MLX90614_ADDR);
-  Wire.write(0x07); 
-  if (Wire.endTransmission(false) != 0) return -100.0; 
-
-  Wire.requestFrom(MLX90614_ADDR, 3); 
-  if (Wire.available() == 3) {
-    dataLow = Wire.read();
-    dataHigh = Wire.read();
-    Wire.read(); // Ignorar byte PEC
-    
-    float tempRaw = (float)((dataHigh << 8) | dataLow);
-    return (tempRaw * 0.02) - 273.15;
-  }
-  return -100.0;
-}
-
+/*•︶°︶•︶°︶• Prototipos •︶°︶•︶°︶• */
+void medirTemperatura();
+void medirOxigenacion();
+void cambiarColorEstado(int r, int g, int b);
+void pantallaInicio();
 void setup() {
   Serial.begin(115200);
+  delay(1000); 
+
+  pinMode(botonTemp, INPUT_PULLUP);
+  pinMode(botonOxi, INPUT_PULLUP);
+
+  // Inicializar NeoPixel (Inicia apagado o azul de carga)
+  pixel.begin();
+  pixel.setBrightness(50); // Brillo al 20% para no deslumbrar
+  cambiarColorEstado(0, 0, 255); // Azul = Iniciando
+
+  // 1. Inicializar Pantalla
+  if(!display.begin(0x3C, true)) {
+    Serial.println("ERROR: Pantalla OLED no encontrada.");
+    cambiarColorEstado(255, 0, 0); // Rojo
+    for(;;); 
+  }
+  display.setTextColor(SH110X_WHITE);
   
-  // Inicializar I2C en tus pines de la PCB
-  Wire.begin(SDA_PIN, SCL_PIN); 
+  // 2. Inicializar MLX90614
+  if (!mlx.begin()) {
+    Serial.println("ERROR: MLX90614 no encontrado.");
+  }
+
+  // 3. Inicializar MAX30102
+  if (!sensorPulso.begin(Wire, I2C_SPEED_STANDARD)) {
+    Serial.println("AVISO: MAX30102 no detectado.");
+    max30102Conectado = false;
+  } else {
+    Serial.println("MAX30102 detectado.");
+    sensorPulso.setup(); 
+    sensorPulso.setPulseAmplitudeRed(0x0A); // Encender LED rojo para indicar que funciona
+    sensorPulso.setPulseAmplitudeGreen(0);  // Apagar LED verde
+    max30102Conectado = true;
+  }
   
-  // Inicializar LCD
-  lcd.begin(16, 2);
-  lcd.clear();
-  lcd.print("Iniciando...");
-  delay(1500);
-}
+  pantallaInicio();
 
 void loop() {
-  unsigned long currentTime = millis();
-  
-  // Actualizamos cada 500ms para que sea legible
-  if (currentTime - lastUpdate > 500) {
-    float tObjeto = readMLXTemp();
-    int pulso = analogRead(pulsePin);
-
-    // --- IMPRESIÓN EN MONITOR SERIE (PC) ---
-    Serial.print("Temperatura: ");
-    Serial.print(tObjeto);
-    Serial.print(" C | Pulso: ");
-    Serial.println(pulso);
-
-    // --- IMPRESIÓN EN LCD ---
-    lcd.clear(); // Limpiamos para que no queden caracteres "fantasma"
-    
-    // Fila 0: Temperatura
-    lcd.setCursor(0, 0);
-    lcd.print("Temp: ");
-    if (tObjeto > -90) { 
-      lcd.print(tObjeto, 1);
-      lcd.print(" C");
-    } else {
-      lcd.print("Error IR");
-    }
-
-    // Fila 1: Pulso cardíaco
-    lcd.setCursor(0, 1);
-    lcd.print("Pulso: ");
-    lcd.print(pulso);
-    
-    // Si el valor del pulso es alto, podemos poner un indicador visual
-    if(pulso > 2500) { // Umbral de ejemplo
-      lcd.setCursor(15, 1);
-      lcd.print("*"); // Indica que detecta algo
-    }
-
-    lastUpdate = currentTime;
+  if (digitalRead(botonTemp) == LOW) {
+    medirTemperatura();
+    delay(500); 
   }
+
+  if (digitalRead(botonOxi) == LOW) {
+    medirOxigenacion();
+    delay(500); 
+  }
+}
+/*•︶°︶•︶°︶• Funciones •︶°︶•︶°︶• */
+void medirTemperatura() {
+  cambiarColorEstado(255, 165, 0); // Naranja = Midiendo temperatura
+  
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("Midiendo Temp...");
+  display.display();
+  
+  delay(1000); // Tiempo para que se estabilice frente al sensor
+
+  float tempSuperficial = mlx.readObjectTempC();
+  float offsetCalibracion = 3.0; // Ajusta esto según tus pruebas médicas
+  float tempCorporal = tempSuperficial + offsetCalibracion;
+
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("-- TEMPERATURA --");
+  display.print("Piel:   ");
+  display.print(tempSuperficial);
+  display.println(" C");
+  display.print("Cuerpo: ");
+  display.print(tempCorporal);
+  display.println(" C");
+  display.display();
+
+  delay(4000); // Mostrar resultados por 4 segundos
+  pantallaInicio();
+}
+
+void medirOxigenacion() {
+  if (!max30102Conectado) {
+    cambiarColorEstado(255, 0, 0); // Rojo = Error
+    display.clearDisplay();
+    display.setCursor(0, 0);
+    display.println("Error:");
+    display.println("Sensor no detectado");
+    display.display();
+    delay(2000);
+    pantallaInicio();
+    return;
+  }
+
+  cambiarColorEstado(128, 0, 128); // Morado = Modo pulso
+  
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("Coloque el dedo...");
+  display.display();
+
+  long startTime = millis();
+  long irValue = 0;
+  
+  // Esperar a que el usuario ponga el dedo
+  while (millis() - startTime < 5000) {
+    irValue = sensorPulso.getIR();
+    if (irValue > 50000) break; 
+    delay(10);
+  }
+
+  if (irValue < 50000) {
+    cambiarColorEstado(255, 0, 0); 
+    display.clearDisplay();
+    display.setCursor(0, 0);
+    display.println("No se detecto dedo!");
+    display.display();
+    delay(2000);
+    pantallaInicio();
+    return;
+  }
+
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("Calculando BPM...");
+  display.println("Mantenga quieto.");
+  display.display();
+
+  // Variables para el algoritmo de promediado de BPM
+  long lastBeatTime = 0;
+  float beatsPerMinute = 0;
+  int beatAvg = 0;
+  int rate[4]; // Arreglo para promediar los ultimos 4 latidos
+  byte rateSpot = 0;
+  
+  startTime = millis();
+  
+  // Ventana de 10 segundos con muestreo ininterrumpido (sin delays)
+  while (millis() - startTime < 10000) {
+    irValue = sensorPulso.getIR();
+    
+    if (checkForBeat(irValue) == true) {
+      // Calcular el delta de tiempo entre latidos
+      long delta = millis() - lastBeatTime;
+      lastBeatTime = millis();
+      
+      // Calcular BPM instantáneo
+      beatsPerMinute = 60000 / (float)delta;
+      
+      // Filtro pasa-banda lógico: ignorar ruido fuera de límites fisiológicos
+      if (beatsPerMinute < 255 && beatsPerMinute > 20) {
+        rate[rateSpot++] = (byte)beatsPerMinute; 
+        rateSpot %= 4; 
+        
+        // Promediar el arreglo
+        beatAvg = 0;
+        for (byte x = 0 ; x < 4 ; x++) {
+          beatAvg += rate[x];
+        }
+        beatAvg /= 4;
+      }
+    }
+  }
+
+  // Mostrar Resultados Finales
+  cambiarColorEstado(0, 255, 255); // Cian
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("--- RESULTADOS ---");
+  display.print("BPM: ");
+  display.println(beatAvg);
+  display.print("IR RAW: ");
+  display.println(irValue); // Útil para verificar si el dedo seguía puesto
+  display.println("------------------");
+  display.display();
+
+  delay(5000); 
+  pantallaInicio();
+}
+// --- FUNCIONES AUXILIARES ---
+
+void cambiarColorEstado(int r, int g, int b) {
+  pixel.setPixelColor(0, pixel.Color(r, g, b));
+  pixel.show();
+}
+
+void pantallaInicio() {
+  cambiarColorEstado(0, 255, 0); // Verde = Sistema Listo
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("Sistema Listo!");
+  display.println("----------------");
+  display.println("Boton 1: Temp");
+  display.println("Boton 2: Pulso");
+  display.display();
 }
